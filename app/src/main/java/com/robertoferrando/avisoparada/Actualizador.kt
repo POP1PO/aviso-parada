@@ -65,7 +65,7 @@ object Actualizador {
             } catch (e: Exception) { }
             return
         }
-        a.aviso("Descargando ${v.nombre}…")
+        a.avisoCorto("Descargando ${v.nombre}…")
         thread {
             val archivo = try {
                 val carpeta = File(a.cacheDir, "apk").apply { mkdirs() }

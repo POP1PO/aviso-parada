@@ -58,7 +58,23 @@ fun LinearLayout.poner(v: View, margenAbajoDp: Int = 12) {
     addView(v, lp)
 }
 
-fun Context.aviso(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+/** Mensaje bien visible (ventana con botón OK). Si no se puede mostrar, usa un toast. */
+fun Context.aviso(msg: String) {
+    val act = this as? android.app.Activity
+    if (act != null && !act.isFinishing && !act.isDestroyed) {
+        try {
+            AlertDialog.Builder(act).setMessage(msg).setPositiveButton("OK", null).show()
+                .findViewById<TextView>(android.R.id.message)?.textSize = 20f
+            return
+        } catch (e: Exception) { }
+    }
+    avisoCorto(msg)
+}
+
+/** Mensaje corto de progreso ("Buscando…"). */
+fun Context.avisoCorto(msg: String) {
+    try { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } catch (e: Exception) { }
+}
 
 fun Context.confirmar(pregunta: String, siTexto: String = "Sí", alAceptar: () -> Unit) {
     AlertDialog.Builder(this)

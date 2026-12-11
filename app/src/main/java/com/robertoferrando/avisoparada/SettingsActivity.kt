@@ -124,7 +124,7 @@ class SettingsActivity : Activity() {
         }, 20)
 
         col.poner(boton("⬇  Buscar actualizaciones", AZUL, 15f) {
-            aviso("Buscando…")
+            avisoCorto("Buscando…")
             Actualizador.buscar(this) { v ->
                 if (v == null) aviso("Ya tienes la última versión (o no hay internet)")
                 else confirmar("Hay una versión nueva: ${v.nombre}.\n¿Descargar e instalar?", "Actualizar") {
@@ -137,7 +137,7 @@ class SettingsActivity : Activity() {
         }, 20)
 
         col.poner(boton("💾  Guardar y volver", VERDE, 20f) {
-            guardar(); aviso("Guardado ✔"); finish()
+            guardar(); avisoCorto("Guardado ✔"); finish()
         }, 20)
 
         col.poner(texto("Aviso Parada · Roberto Ferrando", 11f, color = 0xFF9E9E9E.toInt()).apply {
@@ -191,7 +191,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun guardarPosicionActual(r: Ruta) {
-        aviso("Buscando tu posición… espera unos segundos")
+        avisoCorto("Buscando tu posición… espera unos segundos")
         Ubicacion.obtener(this) { loc ->
             if (loc == null) {
                 aviso("No se encontró la posición. Sal al exterior y prueba otra vez.")

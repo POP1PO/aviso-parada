@@ -89,7 +89,7 @@ class MapPickerActivity : Activity() {
             marginEnd = dp(8)
         }
         abajo.addView(boton("📍 Mi posición", GRIS, 16f) {
-            aviso("Buscando tu posición…")
+            avisoCorto("Buscando tu posición…")
             Ubicacion.obtener(this) { loc ->
                 if (loc != null) {
                     mapa.controller.setCenter(GeoPoint(loc.latitude, loc.longitude))

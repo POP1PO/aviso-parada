@@ -2,6 +2,7 @@ package com.robertoferrando.avisoparada
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,6 +29,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Errores.instalar(this)
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -86,6 +88,7 @@ class MainActivity : Activity() {
             setBackgroundColor(FONDO)
             addView(col)
         })
+        Errores.mostrarSiHay(this)
     }
 
     override fun onResume() {
@@ -129,8 +132,17 @@ class MainActivity : Activity() {
 
     private fun empezar(r: Ruta) {
         if (!Ubicacion.tienePermiso(this)) {
-            aviso("Hace falta el permiso de ubicación")
-            pedirPermisos(); return
+            AlertDialog.Builder(this)
+                .setMessage("Falta el permiso de UBICACIÓN.\n\nPulsa «Abrir ajustes» → Permisos → Ubicación → «Permitir solo mientras se usa la app» y activa «Ubicación precisa».")
+                .setPositiveButton("Abrir ajustes") { _, _ ->
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")))
+                    } catch (e: Exception) { }
+                }
+                .setNegativeButton("Cerrar", null)
+                .show()
+            return
         }
         if (prefs.parada(r) == null) {
             aviso("Falta configurar la parada de ${r.destino}. Pídeselo a un adulto."); return
@@ -146,7 +158,7 @@ class MainActivity : Activity() {
     }
 
     private fun pedirAyuda() {
-        aviso("Pidiendo ayuda… buscando tu ubicación")
+        avisoCorto("Pidiendo ayuda… buscando tu ubicación")
         Ubicacion.obtener(this) { loc ->
             val enlace = loc?.let { Sms.enlace(it.latitude, it.longitude) } ?: "(no disponible)"
             val n = Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} pide AYUDA. Ubicación: $enlace")
