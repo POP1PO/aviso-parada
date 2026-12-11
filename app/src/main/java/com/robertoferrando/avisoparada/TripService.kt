@@ -24,7 +24,14 @@ import java.util.Locale
 
 enum class Fase { EN_CAMINO, CERCA, MUY_CERCA, LLEGADO, PASADO }
 
-data class EstadoViaje(val ruta: Ruta, val fase: Fase, val texto: String)
+/**
+ * Estado que ve la pantalla principal.
+ * Si el viaje va por paradas de la línea: inicio, destino y pos (posición en el recorrido).
+ */
+data class EstadoViaje(
+    val ruta: Ruta, val fase: Fase, val texto: String,
+    val inicio: Int = -1, val destino: Int = -1, val pos: Double = -1.0
+)
 
 /**
  * Servicio que sigue el GPS durante el viaje, con la pantalla apagada y el móvil en el bolsillo.
@@ -85,6 +92,8 @@ class TripService : Service(), LocationListener {
     private var fase = Fase.EN_CAMINO
     private var distMinima = Float.MAX_VALUE
     private var ultimaLoc: Location? = null
+    /** Seguimiento por paradas (null si la parada no es de la lista: entonces va por metros). */
+    private var seg: Seguimiento? = null
     private var smsInicioPendiente = false
     private var viajeActivo = false
 
@@ -144,6 +153,9 @@ class TripService : Service(), LocationListener {
         fase = Fase.EN_CAMINO
         distMinima = Float.MAX_VALUE
         ultimaLoc = null
+        val lista = Paradas.de(r)
+        val idx = Seguimiento.indiceDe(lista, p.lat, p.lon)
+        seg = if (idx > 0) Seguimiento(lista, idx) else null
         viajeActivo = true
         smsInicioPendiente = prefs.smsInicio && !reenviado
         handler.removeCallbacksAndMessages(null)
@@ -217,55 +229,102 @@ class TripService : Service(), LocationListener {
             Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} ha empezado el viaje (${ruta.titulo}) hacia ${p.nombre}. Ubicación: $enlace")
         }
 
-        // 1º aviso: prepárate
+        val sg = seg
+        if (sg != null) porParadas(sg, loc, d, enMarcha, enlace, p)
+        else porMetros(loc, d, enMarcha, enlace, p)
+    }
+
+    /** Avisos contando paradas por el recorrido de la línea (no se confunde en líneas circulares). */
+    private fun porParadas(sg: Seguimiento, loc: Location, d: Float, enMarcha: Boolean, enlace: String, p: Parada) {
+        val enRuta = sg.actualizar(loc.latitude, loc.longitude)
+        if (!enRuta && sg.pos < 0) {
+            publicar("Buscando el autobús en el recorrido…")
+            return
+        }
+        val faltan = sg.faltan
+        val nAviso = prefs.avisoParadas
+
+        // 1º aviso: quedan N paradas
+        if (fase == Fase.EN_CAMINO && faltan <= nAviso && faltan > 1.0) {
+            fase = Fase.CERCA
+            val n = kotlin.math.ceil(faltan).toInt()
+            avisar("Prepárate. Quedan $n paradas para ${p.nombre}. Guarda tus cosas.", fuerte = false, repetir = false)
+        }
+
+        // 2º aviso: ha salido de la penúltima parada -> pulsa el botón
+        if ((fase == Fase.EN_CAMINO || fase == Fase.CERCA) && sg.pos >= sg.destino - 1 + 0.15) {
+            fase = Fase.MUY_CERCA
+            avisar("¡Atención! Pulsa el botón de parada del autobús. Te bajas en la próxima parada: ${p.nombre}.", fuerte = true, repetir = true)
+        }
+
+        // Llegada
+        // (la distancia en línea recta solo cuenta si ya va por el último tramo: evita confusiones en la línea circular)
+        if (fase.ordinal < Fase.LLEGADO.ordinal &&
+            ((d <= RADIO_LLEGADA && faltan < 1.0) || sg.pos >= sg.destino - 0.03)) {
+            llegar(enlace, p)
+        }
+
+        // Bajado cerca de la parada (el GPS no pasó justo por el punto)
+        if (fase == Fase.MUY_CERCA && bajadoCerca(loc, d, enlace, p)) return
+
+        // Se ha pasado: el autobús ya ha dejado atrás su parada EN EL RECORRIDO
+        if (fase != Fase.PASADO && sg.destino < sg.ultimo && sg.pos >= sg.destino + 0.35 && enMarcha) {
+            pasado(enlace, p)
+        }
+
+        publicar(textoParadas(sg, p), sg)
+    }
+
+    /** Avisos por distancia en línea recta (solo si la parada no es de la lista). */
+    private fun porMetros(loc: Location, d: Float, enMarcha: Boolean, enlace: String, p: Parada) {
         if (fase == Fase.EN_CAMINO && d <= prefs.aviso1) {
             fase = Fase.CERCA
             avisar("Prepárate. Tu parada, ${p.nombre}, está cerca. Guarda tus cosas.", fuerte = false, repetir = false)
         }
-
-        // 2º aviso: pulsa el botón (se repite hasta que pulse ENTENDIDO)
         if ((fase == Fase.EN_CAMINO || fase == Fase.CERCA) && d <= prefs.aviso2) {
             fase = Fase.MUY_CERCA
             avisar("¡Atención! Pulsa el botón de parada del autobús. Te bajas en la próxima parada.", fuerte = true, repetir = true)
         }
-
-        // Llegada: el autobús está en la parada
-        if (fase.ordinal < Fase.LLEGADO.ordinal && d <= RADIO_LLEGADA) {
-            fase = Fase.LLEGADO
-            avisar("Ya estás en tu parada. ¡Bájate ahora!", fuerte = true, repetir = false)
-            if (prefs.smsLlegada)
-                Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} ha llegado a la parada ${p.nombre}. Ubicación: $enlace")
-            handler.postDelayed({
-                if (fase == Fase.LLEGADO) terminar("Has llegado. ¡Muy bien!")
-            }, FIN_TRAS_LLEGAR_MS)
+        if (fase.ordinal < Fase.LLEGADO.ordinal && d <= RADIO_LLEGADA) llegar(enlace, p)
+        if (fase == Fase.MUY_CERCA && bajadoCerca(loc, d, enlace, p)) return
+        if (fase != Fase.PASADO && distMinima <= prefs.aviso2 && d > distMinima + MARGEN_PASADO && enMarcha) {
+            pasado(enlace, p)
         }
+        publicar(textoMetros(d))
+    }
 
-        // Llegada sin pasar justo por el punto (el GPS a veces se desvía): estuvo muy cerca
-        // y ahora se aleja andando despacio -> ya se ha bajado
-        if (fase == Fase.MUY_CERCA && distMinima <= 150f && d > distMinima + 120f &&
-            loc.hasSpeed() && loc.speed < 2.5f
-        ) {
+    private fun llegar(enlace: String, p: Parada) {
+        fase = Fase.LLEGADO
+        avisar("Ya estás en tu parada. ¡Bájate ahora!", fuerte = true, repetir = false)
+        if (prefs.smsLlegada)
+            Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} ha llegado a la parada ${p.nombre}. Ubicación: $enlace")
+        handler.postDelayed({
+            if (fase == Fase.LLEGADO) terminar("Has llegado. ¡Muy bien!")
+        }, FIN_TRAS_LLEGAR_MS)
+    }
+
+    /** Estuvo muy cerca de la parada y ahora se aleja andando despacio: ya se ha bajado. */
+    private fun bajadoCerca(loc: Location, d: Float, enlace: String, p: Parada): Boolean {
+        if (distMinima <= 150f && d > distMinima + 120f && loc.hasSpeed() && loc.speed < 2.5f) {
             fase = Fase.LLEGADO
             if (prefs.smsLlegada)
                 Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} se ha bajado cerca de la parada ${p.nombre}. Ubicación: $enlace")
             terminar("Has llegado. ¡Muy bien!")
-            return
+            return true
         }
+        return false
+    }
 
-        // Se ha pasado: estuvo cerca y ahora se aleja en el autobús
-        if (fase != Fase.PASADO && distMinima <= prefs.aviso2 && d > distMinima + MARGEN_PASADO && enMarcha) {
-            fase = Fase.PASADO
-            avisar(
-                "Te has pasado la parada. No pasa nada. Pulsa el botón de parada, bájate en la siguiente y pulsa el botón rojo de ayuda.",
-                fuerte = true, repetir = true
-            )
-            handler.postDelayed({
-                if (fase == Fase.PASADO) terminar("Viaje terminado.")
-            }, 30 * 60_000L)
-            Sms.enviar(this, "[Aviso Parada] ATENCIÓN: parece que ${prefs.sujeto()} se ha pasado la parada ${p.nombre}. Ubicación: $enlace")
-        }
-
-        publicar(textoEstado(d))
+    private fun pasado(enlace: String, p: Parada) {
+        fase = Fase.PASADO
+        avisar(
+            "Te has pasado la parada. No pasa nada. Pulsa el botón de parada, bájate en la siguiente y pulsa el botón rojo de ayuda.",
+            fuerte = true, repetir = true
+        )
+        handler.postDelayed({
+            if (fase == Fase.PASADO) terminar("Viaje terminado.")
+        }, 30 * 60_000L)
+        Sms.enviar(this, "[Aviso Parada] ATENCIÓN: parece que ${prefs.sujeto()} se ha pasado la parada ${p.nombre}. Ubicación: $enlace")
     }
 
     override fun onProviderEnabled(provider: String) {}
@@ -273,7 +332,18 @@ class TripService : Service(), LocationListener {
     @Deprecated("Deprecated in Java")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
-    private fun textoEstado(d: Float): String {
+    private fun textoParadas(sg: Seguimiento, p: Parada): String {
+        val n = kotlin.math.ceil(sg.faltan).toInt().coerceAtLeast(0)
+        return when (fase) {
+            Fase.EN_CAMINO -> "Quedan $n paradas para ${p.nombre}.\nPuedes guardar el móvil, yo te aviso."
+            Fase.CERCA -> "¡Prepárate! Quedan $n paradas para ${p.nombre}."
+            Fase.MUY_CERCA -> "¡Pulsa el botón de parada!\nTe bajas en la próxima: ${p.nombre}."
+            Fase.LLEGADO -> "Estás en ${p.nombre}. ¡Bájate!"
+            Fase.PASADO -> "Te has pasado la parada.\nBájate en la siguiente y pulsa AYUDA."
+        }
+    }
+
+    private fun textoMetros(d: Float): String {
         val distancia = if (d >= 1000) String.format(Locale("es", "ES"), "%.1f km", d / 1000f)
         else "${d.toInt()} m"
         val nombre = parada?.nombre ?: ""
@@ -336,8 +406,10 @@ class TripService : Service(), LocationListener {
         try { startActivity(abrir) } catch (e: Exception) { }
     }
 
-    private fun publicar(texto: String) {
-        val e = EstadoViaje(ruta, fase, texto)
+    private fun publicar(texto: String, sg: Seguimiento? = seg) {
+        val e = if (sg != null && sg.pos >= 0)
+            EstadoViaje(ruta, fase, texto, sg.inicio, sg.destino, sg.pos)
+        else EstadoViaje(ruta, fase, texto)
         estado = e
         handler.post { oyente?.invoke(e) }
         try {

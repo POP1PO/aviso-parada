@@ -24,6 +24,9 @@ class MainActivity : Activity() {
     private lateinit var btnVuelta: Button
     private lateinit var btnParar: Button
     private lateinit var btnActualizar: Button
+    private lateinit var esquema: EsquemaLinea
+    private lateinit var scroll: ScrollView
+    private var ultimaFilaVista: View? = null
     private var nuevaVersion: Actualizador.Version? = null
     private var yaBuscado = false
 
@@ -59,7 +62,10 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(18))
             gravity = Gravity.CENTER
         }
-        col.poner(txtEstado, 20)
+        col.poner(txtEstado, 12)
+
+        esquema = EsquemaLinea(this).apply { visibility = View.GONE }
+        col.poner(esquema, 16)
 
         btnIda = boton("🏃  Voy a entrenar\n(me bajo en Castellón)", VERDE, 24f) { empezar(Ruta.A_CASTELLON) }
         btnVuelta = boton("🏠  Vuelvo a casa\n(me bajo en Almassora)", AZUL, 24f) { empezar(Ruta.A_CASA) }
@@ -89,10 +95,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }, 0)
 
-        setContentView(ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             setBackgroundColor(FONDO)
             addView(col)
-        })
+        }
+        setContentView(scroll)
         Errores.mostrarSiHay(this)
     }
 
@@ -130,8 +137,23 @@ class MainActivity : Activity() {
             btnIda.visibility = View.VISIBLE
             btnVuelta.visibility = View.VISIBLE
             btnParar.visibility = View.GONE
+            esquema.visibility = View.GONE
+            ultimaFilaVista = null
         } else {
             txtEstado.text = "${e.ruta.titulo}\n\n${e.texto}"
+            if (e.destino >= 0 && e.pos >= 0) {
+                esquema.preparar(e.ruta, e.inicio, e.destino)
+                esquema.visibility = View.VISIBLE
+                val fila = esquema.actualizar(e.pos)
+                // Desplaza la pantalla para que se vea por dónde va
+                if (fila != null && fila !== ultimaFilaVista) {
+                    ultimaFilaVista = fila
+                    scroll.post {
+                        val y = esquema.top + fila.top - scroll.height / 3
+                        scroll.smoothScrollTo(0, y.coerceAtLeast(0))
+                    }
+                }
+            } else esquema.visibility = View.GONE
             btnIda.visibility = View.GONE
             btnVuelta.visibility = View.GONE
             btnParar.visibility = View.VISIBLE

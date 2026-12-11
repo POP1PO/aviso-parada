@@ -55,6 +55,11 @@ class Prefs(ctx: Context) {
         get() = p.getInt("aviso2", 300)
         set(v) = p.edit().putInt("aviso2", v).apply()
 
+    /** Primer aviso: cuántas paradas antes de la suya (paradas de la lista). */
+    var avisoParadas: Int
+        get() = p.getInt("aviso_paradas", 2)
+        set(v) = p.edit().putInt("aviso_paradas", v).apply()
+
     var smsInicio: Boolean
         get() = p.getBoolean("sms_inicio", true)
         set(v) = p.edit().putBoolean("sms_inicio", v).apply()

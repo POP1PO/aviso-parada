@@ -23,6 +23,7 @@ class SettingsActivity : Activity() {
     private val prefs by lazy { Prefs(this) }
     private lateinit var campoNombre: EditText
     private lateinit var campoContactos: EditText
+    private lateinit var campoAvisoParadas: EditText
     private lateinit var campoAviso1: EditText
     private lateinit var campoAviso2: EditText
     private lateinit var chkInicio: CheckBox
@@ -87,7 +88,12 @@ class SettingsActivity : Activity() {
         refrescarParadas()
 
         // --- Distancias ---
-        col.poner(titulo("Distancias de aviso"), 6)
+        col.poner(titulo("Avisos"), 6)
+        col.poner(texto("1º aviso «Prepárate»: cuántas paradas antes de la suya:", 14f), 2)
+        campoAvisoParadas = numero(prefs.avisoParadas)
+        col.poner(campoAvisoParadas, 4)
+        col.poner(texto("El 2º aviso «Pulsa el botón» suena al salir de la parada anterior a la suya.", 13f, color = GRIS), 14)
+        col.poner(texto("Solo si la parada se marcó con el mapa o con «mi posición» (fuera de la lista), se avisa por metros:", 13f, color = GRIS), 6)
         col.poner(texto("1º aviso «Prepárate» (metros antes de la parada):", 14f), 2)
         campoAviso1 = numero(prefs.aviso1)
         col.poner(campoAviso1, 8)
@@ -264,6 +270,7 @@ class SettingsActivity : Activity() {
         val a1 = campoAviso1.text.toString().toIntOrNull()?.coerceIn(200, 5000) ?: 1000
         val a2 = campoAviso2.text.toString().toIntOrNull()?.coerceIn(100, 2000) ?: 300
         prefs.aviso1 = maxOf(a1, a2 + 100)
+        prefs.avisoParadas = campoAvisoParadas.text.toString().toIntOrNull()?.coerceIn(2, 6) ?: 2
         prefs.aviso2 = a2
         camposParada.forEach { (r, campo) -> prefs.guardarNombreParada(r, campo.text.toString()) }
     }
