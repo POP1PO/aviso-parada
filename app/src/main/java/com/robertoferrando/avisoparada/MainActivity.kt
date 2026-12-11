@@ -27,6 +27,11 @@ class MainActivity : Activity() {
     private var nuevaVersion: Actualizador.Version? = null
     private var yaBuscado = false
 
+    companion object {
+        /** Evita el bucle de permisos: solo se piden una vez cada vez que se abre la app. */
+        private var permisosPedidos = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Errores.instalar(this)
@@ -93,7 +98,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        pedirPermisos()
+        if (!permisosPedidos) {
+            permisosPedidos = true
+            pedirPermisos()
+        }
         TripService.oyente = { e -> runOnUiThread { actualizar(e) } }
         actualizar(TripService.estado)
         // Busca versión nueva una vez por apertura, nunca durante un viaje

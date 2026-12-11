@@ -30,6 +30,8 @@ class MapPickerActivity : Activity() {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
         Configuration.getInstance().userAgentValue = packageName
+        Configuration.getInstance().osmdroidBasePath = java.io.File(filesDir, "osmdroid")
+        Configuration.getInstance().osmdroidTileCache = java.io.File(cacheDir, "teselas")
 
         // Por defecto, centro de Castellón
         val lat = intent.getDoubleExtra(EXTRA_LAT, 39.9864)

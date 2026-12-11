@@ -115,10 +115,12 @@ class TripService : Service(), LocationListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACCION_INICIAR -> {
+                // Android exige llamar a startForeground enseguida tras startForegroundService
+                if (!ponerEnPrimerPlano("Preparando el viaje…")) return START_NOT_STICKY
                 val r = intent.getStringExtra(EXTRA_RUTA)
                     ?.let { n -> Ruta.values().firstOrNull { it.name == n } }
                 if (r == null) {
-                    stopSelf(); return START_NOT_STICKY
+                    pararServicio(); return START_NOT_STICKY
                 }
                 val reenviado = (flags and START_FLAG_REDELIVERY) != 0
                 iniciarViaje(r, reenviado)
@@ -135,7 +137,7 @@ class TripService : Service(), LocationListener {
     private fun iniciarViaje(r: Ruta, reenviado: Boolean) {
         val p = prefs.parada(r)
         if (p == null || !Ubicacion.tienePermiso(this)) {
-            stopSelf(); return
+            pararServicio(); return
         }
         ruta = r
         parada = p
@@ -146,16 +148,6 @@ class TripService : Service(), LocationListener {
         smsInicioPendiente = prefs.smsInicio && !reenviado
         handler.removeCallbacksAndMessages(null)
 
-        try {
-            val n = notifViaje("Buscando GPS…")
-            if (Build.VERSION.SDK_INT >= 29)
-                startForeground(NOTIF_VIAJE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-            else
-                startForeground(NOTIF_VIAJE, n)
-        } catch (e: Exception) {
-            viajeActivo = false
-            stopSelf(); return
-        }
 
         try {
             wakeLock?.let { if (it.isHeld) it.release() }
@@ -178,6 +170,28 @@ class TripService : Service(), LocationListener {
 
         if (!reenviado) player.hablar("Viaje empezado. Te avisaré cuando estés cerca de ${p.nombre}.")
         publicar("Buscando GPS…")
+    }
+
+    /** Pone el servicio en primer plano. Devuelve false si Android no lo permite. */
+    private fun ponerEnPrimerPlano(texto: String): Boolean =
+        try {
+            val n = notifViaje(texto)
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(NOTIF_VIAJE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else
+                startForeground(NOTIF_VIAJE, n)
+            true
+        } catch (e: Exception) {
+            viajeActivo = false
+            pararServicio()
+            false
+        }
+
+    private fun pararServicio() {
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (e: Exception) { }
+        estado = null
+        handler.post { oyente?.invoke(null) }
+        stopSelf()
     }
 
     override fun onLocationChanged(loc: Location) {
@@ -245,6 +259,9 @@ class TripService : Service(), LocationListener {
                 "Te has pasado la parada. No pasa nada. Pulsa el botón de parada, bájate en la siguiente y pulsa el botón rojo de ayuda.",
                 fuerte = true, repetir = true
             )
+            handler.postDelayed({
+                if (fase == Fase.PASADO) terminar("Viaje terminado.")
+            }, 30 * 60_000L)
             Sms.enviar(this, "[Aviso Parada] ATENCIÓN: parece que ${prefs.sujeto()} se ha pasado la parada ${p.nombre}. Ubicación: $enlace")
         }
 

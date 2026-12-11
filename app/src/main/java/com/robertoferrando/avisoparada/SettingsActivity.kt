@@ -30,6 +30,7 @@ class SettingsActivity : Activity() {
     private val camposParada = mutableMapOf<Ruta, EditText>()
     private val textosParada = mutableMapOf<Ruta, TextView>()
     private var jugadorPrueba: AlertPlayer? = null
+    private lateinit var txtPermisos: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,10 +49,10 @@ class SettingsActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
         }
         col.poner(campoNombre, 10)
-        col.poner(texto("Teléfonos que reciben los avisos (uno por línea). El primero es al que llama el botón AYUDA:", 14f), 2)
+        col.poner(texto("Teléfonos que reciben los avisos (uno por línea o separados por comas). El primero es al que llama el botón AYUDA:", 14f), 2)
         campoContactos = EditText(this).apply {
             setText(prefs.contactos.joinToString("\n"))
-            inputType = InputType.TYPE_CLASS_PHONE or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
             gravity = Gravity.TOP
             isSingleLine = false
@@ -95,6 +96,11 @@ class SettingsActivity : Activity() {
 
         // --- Pruebas y permisos ---
         col.poner(titulo("Pruebas y permisos"), 8)
+        txtPermisos = texto("", 15f).apply {
+            background = fondoRedondeado(0xFFFFFFFF.toInt(), 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        col.poner(txtPermisos, 8)
         col.poner(boton("🔊  Probar aviso (sonido + vibración + voz)", NARANJA, 15f) {
             val p = jugadorPrueba ?: AlertPlayer(this).also { jugadorPrueba = it }
             p.avisar("Esto es una prueba. Pulsa el botón de parada.", true)
@@ -148,6 +154,27 @@ class SettingsActivity : Activity() {
             setBackgroundColor(FONDO)
             addView(col)
         })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refrescarPermisos()
+    }
+
+    private fun refrescarPermisos() {
+        fun ok(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(this, p) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val lineas = mutableListOf(
+            (if (ok(android.Manifest.permission.ACCESS_FINE_LOCATION)) "✔" else "❌") + " Ubicación precisa",
+            (if (ok(android.Manifest.permission.SEND_SMS)) "✔" else "❌") + " SMS",
+            (if (ok(android.Manifest.permission.CALL_PHONE)) "✔" else "❌") + " Llamadas"
+        )
+        if (Build.VERSION.SDK_INT >= 33)
+            lineas += (if (ok(android.Manifest.permission.POST_NOTIFICATIONS)) "✔" else "❌") + " Notificaciones"
+        var txt = "Permisos:\n" + lineas.joinToString("\n")
+        if (!ok(android.Manifest.permission.SEND_SMS))
+            txt += "\n\nSi el permiso de SMS no se puede activar: Ajustes de la app → menú ⋮ (arriba a la derecha) → «Permitir ajustes restringidos». Después activa SMS en Permisos."
+        txtPermisos.text = txt
     }
 
     override fun onPause() {
