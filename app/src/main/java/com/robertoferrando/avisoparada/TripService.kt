@@ -1,0 +1,393 @@
+package com.robertoferrando.avisoparada
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.util.Locale
+
+enum class Fase { EN_CAMINO, CERCA, MUY_CERCA, LLEGADO, PASADO }
+
+data class EstadoViaje(val ruta: Ruta, val fase: Fase, val texto: String)
+
+/**
+ * Servicio que sigue el GPS durante el viaje, con la pantalla apagada y el móvil en el bolsillo.
+ */
+class TripService : Service(), LocationListener {
+
+    companion object {
+        const val ACCION_INICIAR = "iniciar"
+        const val ACCION_PARAR = "parar"
+        const val ACCION_ENTENDIDO = "entendido"
+        const val EXTRA_RUTA = "ruta"
+
+        private const val CANAL_VIAJE = "viaje"
+        private const val CANAL_AVISO = "aviso_fuerte"
+        private const val NOTIF_VIAJE = 1
+        private const val NOTIF_AVISO = 2
+
+        /** Radio en el que se considera que el autobús está en la parada. */
+        private const val RADIO_LLEGADA = 70f
+        /** Cuánto se tiene que alejar (en metros) para pensar que se ha pasado. */
+        private const val MARGEN_PASADO = 250f
+        /** Velocidad mínima (m/s, unos 14 km/h) para saber que sigue en el autobús. */
+        private const val VELOCIDAD_BUS = 4f
+        private const val REPETIR_CADA_MS = 20_000L
+        private const val MAX_REPETICIONES = 8
+        private const val FIN_TRAS_LLEGAR_MS = 2 * 60_000L
+        private const val DURACION_MAXIMA_MS = 3 * 60 * 60_000L
+
+        @Volatile
+        var estado: EstadoViaje? = null
+            private set
+
+        /** La pantalla principal se apunta aquí para ver el estado. */
+        var oyente: ((EstadoViaje?) -> Unit)? = null
+
+        fun iniciar(ctx: Context, ruta: Ruta) {
+            val i = Intent(ctx, TripService::class.java)
+                .setAction(ACCION_INICIAR)
+                .putExtra(EXTRA_RUTA, ruta.name)
+            ContextCompat.startForegroundService(ctx, i)
+        }
+
+        fun enviar(ctx: Context, accion: String) {
+            try {
+                ctx.startService(Intent(ctx, TripService::class.java).setAction(accion))
+            } catch (e: Exception) { }
+        }
+    }
+
+    private lateinit var prefs: Prefs
+    private lateinit var player: AlertPlayer
+    private lateinit var lm: LocationManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var ruta: Ruta = Ruta.A_CASA
+    private var parada: Parada? = null
+    private var fase = Fase.EN_CAMINO
+    private var distMinima = Float.MAX_VALUE
+    private var ultimaLoc: Location? = null
+    private var smsInicioPendiente = false
+    private var viajeActivo = false
+
+    private var textoAviso = ""
+    private var avisoFuerte = false
+    private var repeticiones = 0
+
+    private val repetidor = object : Runnable {
+        override fun run() {
+            if (repeticiones < MAX_REPETICIONES) {
+                repeticiones++
+                player.avisar(textoAviso, avisoFuerte)
+                handler.postDelayed(this, REPETIR_CADA_MS)
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = Prefs(this)
+        player = AlertPlayer(this)
+        lm = getSystemService(LocationManager::class.java)
+        crearCanales()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACCION_INICIAR -> {
+                val r = intent.getStringExtra(EXTRA_RUTA)
+                    ?.let { n -> Ruta.values().firstOrNull { it.name == n } }
+                if (r == null) {
+                    stopSelf(); return START_NOT_STICKY
+                }
+                val reenviado = (flags and START_FLAG_REDELIVERY) != 0
+                iniciarViaje(r, reenviado)
+            }
+            ACCION_PARAR -> terminar("Viaje cancelado.")
+            ACCION_ENTENDIDO -> entendido()
+            else -> if (!viajeActivo) stopSelf()
+        }
+        // Si el sistema mata el servicio, lo vuelve a arrancar con el mismo viaje
+        return START_REDELIVER_INTENT
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun iniciarViaje(r: Ruta, reenviado: Boolean) {
+        val p = prefs.parada(r)
+        if (p == null || !Ubicacion.tienePermiso(this)) {
+            stopSelf(); return
+        }
+        ruta = r
+        parada = p
+        fase = Fase.EN_CAMINO
+        distMinima = Float.MAX_VALUE
+        ultimaLoc = null
+        viajeActivo = true
+        smsInicioPendiente = prefs.smsInicio && !reenviado
+        handler.removeCallbacksAndMessages(null)
+
+        try {
+            val n = notifViaje("Buscando GPS…")
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(NOTIF_VIAJE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else
+                startForeground(NOTIF_VIAJE, n)
+        } catch (e: Exception) {
+            viajeActivo = false
+            stopSelf(); return
+        }
+
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AvisoParada:viaje")
+                .apply { acquire(DURACION_MAXIMA_MS) }
+        } catch (e: Exception) { }
+
+        lm.removeUpdates(this)
+        try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 0f, this, Looper.getMainLooper())
+        } catch (e: Exception) { }
+        try {
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 0f, this, Looper.getMainLooper())
+        } catch (e: Exception) { }
+
+        // Seguridad: nunca sigue más de 3 horas
+        handler.postDelayed({ terminar("Viaje terminado.") }, DURACION_MAXIMA_MS)
+
+        if (!reenviado) player.hablar("Viaje empezado. Te avisaré cuando estés cerca de ${p.nombre}.")
+        publicar("Buscando GPS…")
+    }
+
+    override fun onLocationChanged(loc: Location) {
+        if (!viajeActivo) return
+        val p = parada ?: return
+
+        // Si tenemos GPS reciente, ignoramos la ubicación por antenas (menos precisa)
+        val anterior = ultimaLoc
+        if (loc.provider == LocationManager.NETWORK_PROVIDER && anterior != null &&
+            anterior.provider == LocationManager.GPS_PROVIDER && loc.time - anterior.time < 15_000
+        ) return
+        ultimaLoc = loc
+
+        val res = FloatArray(1)
+        Location.distanceBetween(loc.latitude, loc.longitude, p.lat, p.lon, res)
+        val d = res[0]
+        if (d < distMinima) distMinima = d
+        val enMarcha = loc.hasSpeed() && loc.speed > VELOCIDAD_BUS
+        val enlace = Sms.enlace(loc.latitude, loc.longitude)
+
+        if (smsInicioPendiente) {
+            smsInicioPendiente = false
+            Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} ha empezado el viaje (${ruta.titulo}) hacia ${p.nombre}. Ubicación: $enlace")
+        }
+
+        // 1º aviso: prepárate
+        if (fase == Fase.EN_CAMINO && d <= prefs.aviso1) {
+            fase = Fase.CERCA
+            avisar("Prepárate. Tu parada, ${p.nombre}, está cerca. Guarda tus cosas.", fuerte = false, repetir = false)
+        }
+
+        // 2º aviso: pulsa el botón (se repite hasta que pulse ENTENDIDO)
+        if ((fase == Fase.EN_CAMINO || fase == Fase.CERCA) && d <= prefs.aviso2) {
+            fase = Fase.MUY_CERCA
+            avisar("¡Atención! Pulsa el botón de parada del autobús. Te bajas en la próxima parada.", fuerte = true, repetir = true)
+        }
+
+        // Llegada: el autobús está en la parada
+        if (fase.ordinal < Fase.LLEGADO.ordinal && d <= RADIO_LLEGADA) {
+            fase = Fase.LLEGADO
+            avisar("Ya estás en tu parada. ¡Bájate ahora!", fuerte = true, repetir = false)
+            if (prefs.smsLlegada)
+                Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} ha llegado a la parada ${p.nombre}. Ubicación: $enlace")
+            handler.postDelayed({
+                if (fase == Fase.LLEGADO) terminar("Has llegado. ¡Muy bien!")
+            }, FIN_TRAS_LLEGAR_MS)
+        }
+
+        // Llegada sin pasar justo por el punto (el GPS a veces se desvía): estuvo muy cerca
+        // y ahora se aleja andando despacio -> ya se ha bajado
+        if (fase == Fase.MUY_CERCA && distMinima <= 150f && d > distMinima + 120f &&
+            loc.hasSpeed() && loc.speed < 2.5f
+        ) {
+            fase = Fase.LLEGADO
+            if (prefs.smsLlegada)
+                Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} se ha bajado cerca de la parada ${p.nombre}. Ubicación: $enlace")
+            terminar("Has llegado. ¡Muy bien!")
+            return
+        }
+
+        // Se ha pasado: estuvo cerca y ahora se aleja en el autobús
+        if (fase != Fase.PASADO && distMinima <= prefs.aviso2 && d > distMinima + MARGEN_PASADO && enMarcha) {
+            fase = Fase.PASADO
+            avisar(
+                "Te has pasado la parada. No pasa nada. Pulsa el botón de parada, bájate en la siguiente y pulsa el botón rojo de ayuda.",
+                fuerte = true, repetir = true
+            )
+            Sms.enviar(this, "[Aviso Parada] ATENCIÓN: parece que ${prefs.sujeto()} se ha pasado la parada ${p.nombre}. Ubicación: $enlace")
+        }
+
+        publicar(textoEstado(d))
+    }
+
+    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderDisabled(provider: String) {}
+    @Deprecated("Deprecated in Java")
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+    private fun textoEstado(d: Float): String {
+        val distancia = if (d >= 1000) String.format(Locale("es", "ES"), "%.1f km", d / 1000f)
+        else "${d.toInt()} m"
+        val nombre = parada?.nombre ?: ""
+        return when (fase) {
+            Fase.EN_CAMINO -> "Faltan $distancia para $nombre.\nPuedes guardar el móvil, yo te aviso."
+            Fase.CERCA -> "¡Prepárate! Faltan $distancia para $nombre."
+            Fase.MUY_CERCA -> "¡Pulsa el botón de parada!\nFaltan $distancia."
+            Fase.LLEGADO -> "Estás en $nombre. ¡Bájate!"
+            Fase.PASADO -> "Te has pasado la parada.\nBájate en la siguiente y pulsa AYUDA."
+        }
+    }
+
+    private fun avisar(texto: String, fuerte: Boolean, repetir: Boolean) {
+        handler.removeCallbacks(repetidor)
+        textoAviso = texto
+        avisoFuerte = fuerte
+        repeticiones = 0
+        player.avisar(texto, fuerte)
+        if (repetir) handler.postDelayed(repetidor, REPETIR_CADA_MS)
+        mostrarAvisoEnPantalla(texto)
+    }
+
+    private fun entendido() {
+        if (!viajeActivo) {
+            stopSelf(); return
+        }
+        handler.removeCallbacks(repetidor)
+        player.callar()
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_AVISO)
+    }
+
+    private fun mostrarAvisoEnPantalla(texto: String) {
+        val abrir = Intent(this, AlertActivity::class.java)
+            .putExtra(AlertActivity.EXTRA_TEXTO, texto)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val piAbrir = PendingIntent.getActivity(
+            this, 2, abrir, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val piOk = PendingIntent.getService(
+            this, 3, Intent(this, TripService::class.java).setAction(ACCION_ENTENDIDO),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = NotificationCompat.Builder(this, CANAL_AVISO)
+            .setSmallIcon(R.drawable.ic_bus)
+            .setContentTitle("¡Aviso de parada!")
+            .setContentText(texto)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(texto))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(piAbrir, true)
+            .setContentIntent(piAbrir)
+            .addAction(0, "ENTENDIDO", piOk)
+            .setAutoCancel(true)
+            .build()
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIF_AVISO, n)
+        } catch (e: Exception) { }
+        // Intento extra de abrir la pantalla de aviso (Android puede bloquearlo; entonces vale la notificación)
+        try { startActivity(abrir) } catch (e: Exception) { }
+    }
+
+    private fun publicar(texto: String) {
+        val e = EstadoViaje(ruta, fase, texto)
+        estado = e
+        handler.post { oyente?.invoke(e) }
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIF_VIAJE, notifViaje(texto))
+        } catch (ex: Exception) { }
+    }
+
+    private fun notifViaje(texto: String): Notification {
+        val piAbrir = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val piParar = PendingIntent.getService(
+            this, 1, Intent(this, TripService::class.java).setAction(ACCION_PARAR),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CANAL_VIAJE)
+            .setSmallIcon(R.drawable.ic_bus)
+            .setContentTitle("${ruta.titulo} → ${parada?.nombre ?: ruta.destino}")
+            .setContentText(texto)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(texto))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(piAbrir)
+            .addAction(0, "Parar viaje", piParar)
+            .build()
+    }
+
+    private fun terminar(mensaje: String) {
+        if (!viajeActivo) {
+            stopSelf(); return
+        }
+        viajeActivo = false
+        lm.removeUpdates(this)
+        handler.removeCallbacksAndMessages(null)
+        player.callar()
+        player.hablar(mensaje)
+        estado = null
+        oyente?.invoke(null)
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_AVISO)
+        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+        // Espera a que termine de hablar antes de cerrarse
+        handler.postDelayed({ stopSelf() }, 5000)
+    }
+
+    override fun onDestroy() {
+        try { lm.removeUpdates(this) } catch (e: Exception) { }
+        handler.removeCallbacksAndMessages(null)
+        player.liberar()
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (e: Exception) { }
+        estado = null
+        oyente?.invoke(null)
+        super.onDestroy()
+    }
+
+    private fun crearCanales() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CANAL_VIAJE, "Viaje en curso", NotificationManager.IMPORTANCE_LOW)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CANAL_AVISO, "Avisos de parada", NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(null, null)      // el sonido lo pone la app (canal de alarma)
+                enableVibration(false)    // la vibración la pone la app
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+        )
+    }
+}
