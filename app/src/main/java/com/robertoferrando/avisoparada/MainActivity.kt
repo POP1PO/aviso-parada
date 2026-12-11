@@ -22,6 +22,9 @@ class MainActivity : Activity() {
     private lateinit var btnIda: Button
     private lateinit var btnVuelta: Button
     private lateinit var btnParar: Button
+    private lateinit var btnActualizar: Button
+    private var nuevaVersion: Actualizador.Version? = null
+    private var yaBuscado = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +73,11 @@ class MainActivity : Activity() {
         }, 32)
 
 
+        btnActualizar = boton("⬇  Actualizar app", NARANJA, 18f) {
+            nuevaVersion?.let { Actualizador.instalar(this, it) }
+        }.apply { visibility = View.GONE }
+        col.poner(btnActualizar, 16)
+
         col.poner(texto("Roberto Ferrando", 11f, color = 0xFF9E9E9E.toInt()).apply {
             gravity = Gravity.CENTER
         }, 0)
@@ -85,6 +93,17 @@ class MainActivity : Activity() {
         pedirPermisos()
         TripService.oyente = { e -> runOnUiThread { actualizar(e) } }
         actualizar(TripService.estado)
+        // Busca versión nueva una vez por apertura, nunca durante un viaje
+        if (!yaBuscado && TripService.estado == null) {
+            yaBuscado = true
+            Actualizador.buscar(this) { v ->
+                nuevaVersion = v
+                if (v != null) {
+                    btnActualizar.text = "⬇  Actualizar app (${v.nombre})"
+                    btnActualizar.visibility = View.VISIBLE
+                }
+            }
+        }
     }
 
     override fun onPause() {

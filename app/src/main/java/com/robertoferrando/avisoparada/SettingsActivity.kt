@@ -123,6 +123,15 @@ class SettingsActivity : Activity() {
                 Uri.parse("package:$packageName")))
         }, 20)
 
+        col.poner(boton("⬇  Buscar actualizaciones", AZUL, 15f) {
+            aviso("Buscando…")
+            Actualizador.buscar(this) { v ->
+                if (v == null) aviso("Ya tienes la última versión (o no hay internet)")
+                else confirmar("Hay una versión nueva: ${v.nombre}.\n¿Descargar e instalar?", "Actualizar") {
+                    Actualizador.instalar(this, v)
+                }
+            }
+        }, 8)
         col.poner(boton("🔒  Cambiar PIN de la configuración", GRIS, 15f) {
             Pin.crear(this, "Cambiar PIN")
         }, 20)
