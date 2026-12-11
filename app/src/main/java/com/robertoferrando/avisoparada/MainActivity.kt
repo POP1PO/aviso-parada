@@ -192,7 +192,7 @@ class MainActivity : Activity() {
         Ubicacion.obtener(this) { loc ->
             val enlace = loc?.let { Sms.enlace(it.latitude, it.longitude) } ?: "(no disponible)"
             val n = Sms.enviar(this, "[Aviso Parada] ${prefs.sujeto()} pide AYUDA. Ubicación: $enlace")
-            aviso(if (n > 0) "Aviso enviado a $n teléfono(s)" else "No se pudo enviar el SMS")
+            aviso(if (n > 0) "Aviso enviado a $n teléfono(s)" else Sms.explicarFallo())
             llamar()
         }
     }
@@ -214,7 +214,8 @@ class MainActivity : Activity() {
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.SEND_SMS,
-            Manifest.permission.CALL_PHONE
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_PHONE_STATE
         )
         if (Build.VERSION.SDK_INT >= 33) lista.add(Manifest.permission.POST_NOTIFICATIONS)
         val faltan = lista.filter {

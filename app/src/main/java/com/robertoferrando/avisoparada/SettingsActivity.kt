@@ -115,7 +115,7 @@ class SettingsActivity : Activity() {
         col.poner(boton("✉  Enviar SMS de prueba", NARANJA, 15f) {
             guardar()
             val n = Sms.enviar(this, "[Aviso Parada] SMS de prueba. Si te llega, funciona.")
-            aviso(if (n > 0) "Enviado a $n teléfono(s)" else "No se envió: revisa teléfonos y permiso de SMS")
+            aviso(if (n > 0) "Enviado a $n teléfono(s) ✔" else Sms.explicarFallo())
         }, 8)
         if (Build.VERSION.SDK_INT >= 34) {
             col.poner(boton("📱  Permitir avisos a pantalla completa", GRIS, 15f) {
