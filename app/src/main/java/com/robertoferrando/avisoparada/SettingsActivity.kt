@@ -123,6 +123,10 @@ class SettingsActivity : Activity() {
                 Uri.parse("package:$packageName")))
         }, 20)
 
+        col.poner(boton("🔒  Cambiar PIN de la configuración", GRIS, 15f) {
+            Pin.crear(this, "Cambiar PIN")
+        }, 20)
+
         col.poner(boton("💾  Guardar y volver", VERDE, 20f) {
             guardar(); aviso("Guardado ✔"); finish()
         }, 20)

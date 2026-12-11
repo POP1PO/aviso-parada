@@ -31,9 +31,18 @@ class MainActivity : Activity() {
             setPadding(dp(20), dp(24), dp(20), dp(24))
         }
 
-        col.poner(texto("🚌  Aviso Parada", 30f, negrita = true, color = AZUL).apply {
-            gravity = Gravity.CENTER
-        }, 16)
+        // Cabecera: título + botón de configuración (protegido con PIN)
+        val cabecera = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        cabecera.addView(texto("🚌  Aviso Parada", 28f, negrita = true, color = AZUL),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        cabecera.addView(boton("⚙", GRIS, 26f) { Pin.pedir(this) {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        } }.apply { setPadding(dp(18), dp(10), dp(18), dp(10)) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(64)))
+        col.poner(cabecera, 16)
 
         txtEstado = texto("", 20f).apply {
             background = fondoRedondeado(0xFFFFFFFF.toInt())
@@ -60,14 +69,6 @@ class MainActivity : Activity() {
             }
         }, 32)
 
-        col.poner(texto("⚙  Configuración (mantén pulsado)", 14f, color = GRIS).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(12))
-            setOnClickListener { aviso("Mantén pulsado para entrar en la configuración") }
-            setOnLongClickListener {
-                startActivity(Intent(this@MainActivity, SettingsActivity::class.java)); true
-            }
-        }, 4)
 
         col.poner(texto("Roberto Ferrando", 11f, color = 0xFF9E9E9E.toInt()).apply {
             gravity = Gravity.CENTER
