@@ -78,6 +78,7 @@ class SettingsActivity : Activity() {
             }
             camposParada[r] = campo
             col.poner(campo, 8)
+            col.poner(boton("📋  Elegir de la lista de paradas (línea L3)", VERDE) { elegirDeLista(r) }, 8)
             col.poner(boton("🗺  Elegir en el mapa", AZUL) { abrirMapa(r) }, 8)
             col.poner(boton("📍  Guardar mi posición actual (estando en la parada)", GRIS, 15f) {
                 guardarPosicionActual(r)
@@ -215,6 +216,23 @@ class SettingsActivity : Activity() {
         }
         @Suppress("DEPRECATION")
         startActivityForResult(i, 100 + r.ordinal)
+    }
+
+    private fun elegirDeLista(r: Ruta) {
+        val lista = Paradas.de(r)
+        val nombres = lista.mapIndexed { i, p -> "${i + 1}. ${p.nombre}" }.toTypedArray()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("¿Dónde se baja? (${r.titulo})")
+            .setItems(nombres) { _, i ->
+                val p = lista[i]
+                prefs.guardarParada(r, p.lat, p.lon)
+                prefs.guardarNombreParada(r, p.nombre)
+                camposParada[r]?.setText(p.nombre)
+                refrescarParadas()
+                aviso("Parada guardada ✔\n${p.nombre}")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun guardarPosicionActual(r: Ruta) {
